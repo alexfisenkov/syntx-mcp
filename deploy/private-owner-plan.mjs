@@ -22,7 +22,8 @@ export function systemdAbsolutePath(value) {
 }
 export function parseDeploymentArguments(argv) {
   const value = { domain: "mcp.example.com", basePath: "/syntx-ai", port: 8860, user: "syntx-mcp", uploadDestination: "uploaded",
-    expectedUnitSha256: "absent", expectedNginxSha256: "absent", expectedConfigSha256: "absent", apply: false, acknowledgeRuntimeRestart: false };
+    expectedUnitSha256: "absent", expectedNginxSha256: "absent", expectedConfigSha256: "absent", apply: false, acknowledgeRuntimeRestart: false,
+    ownerLocalRelease: false };
   const names = { "--release": "release", "--expected-commit": "expectedCommit", "--node": "node", "--ffmpeg": "ffmpeg", "--ffprobe": "ffprobe",
     "--domain": "domain", "--base-path": "basePath", "--port": "port", "--user": "user", "--vhost": "vhost", "--expected-vhost-sha256": "expectedVhostSha256",
     "--expected-unit-sha256": "expectedUnitSha256", "--expected-nginx-sha256": "expectedNginxSha256", "--expected-config-sha256": "expectedConfigSha256",
@@ -33,9 +34,14 @@ export function parseDeploymentArguments(argv) {
     if (seen.has(flag)) deploymentError("DEPLOY_ARGUMENTS_INVALID"); seen.add(flag);
     if (flag === "--apply") value.apply = true;
     else if (flag === "--acknowledge-runtime-restart") value.acknowledgeRuntimeRestart = true;
+    else if (flag === "--owner-local-release") value.ownerLocalRelease = true;
     else { const name = names[flag], item = argv[++i]; if (!name || !item || item.startsWith("--")) deploymentError("DEPLOY_ARGUMENTS_INVALID"); value[name] = item; }
   }
-  if (value.rollback) { safeAbsolute(value.rollback); if (!value.apply) deploymentError("DEPLOY_ROLLBACK_REQUIRES_APPLY"); return value; }
+  if (value.rollback) {
+    safeAbsolute(value.rollback); if (!value.apply) deploymentError("DEPLOY_ROLLBACK_REQUIRES_APPLY");
+    if (value.ownerLocalRelease) deploymentError("DEPLOY_ARGUMENTS_INVALID");
+    return value;
+  }
   for (const key of ["release", "node", "ffmpeg", "ffprobe", "vhost"]) safeAbsolute(value[key]);
   if (!/^[a-f0-9]{40}$/u.test(value.expectedCommit) || !SHA.test(value.expectedVhostSha256 ?? "") ||
       !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(value.domain) ||
@@ -44,7 +50,10 @@ export function parseDeploymentArguments(argv) {
   if (!/^[0-9]+$/u.test(String(value.port)) || Number(value.port) < 1024 || Number(value.port) > 65535) deploymentError("DEPLOY_PORT_INVALID");
   value.port = Number(value.port);
   for (const key of ["expectedUnitSha256", "expectedNginxSha256", "expectedConfigSha256"]) if (value[key] !== "absent" && !SHA.test(value[key])) deploymentError("DEPLOY_CAS_HASH_INVALID");
-  if (value.apply && !/^https:\/\/github\.com\/alexfisenkov\/syntx-mcp\/actions\/runs\/[0-9]+$/u.test(value.ciRunUrl ?? "")) deploymentError("DEPLOY_OWNER_CI_RECEIPT_REQUIRED");
+  // Exactly one release proof: a CI run receipt, or the owner local release mode, whose evidence the installer
+  // produces itself (deploy/private-owner-local-release.mjs). Never both, never a CI URL invented for the latter.
+  if (value.ownerLocalRelease && value.ciRunUrl !== undefined) deploymentError("DEPLOY_ARGUMENTS_INVALID");
+  if (value.apply && !value.ownerLocalRelease && !/^https:\/\/github\.com\/alexfisenkov\/syntx-mcp\/actions\/runs\/[0-9]+$/u.test(value.ciRunUrl ?? "")) deploymentError("DEPLOY_OWNER_CI_RECEIPT_REQUIRED");
   return value;
 }
 

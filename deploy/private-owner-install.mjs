@@ -6,6 +6,21 @@ import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { parseDeploymentArguments, deploymentError, DEPLOY_BACKUPS, DEPLOY_NGINX, DEPLOY_UNIT, SERVICE_NAME } from "./private-owner-plan.mjs";
 import { preflightDeployment, run, sha256, currentTarget, assertTargetCAS } from "./private-owner-preflight.mjs";
+import { verifyOwnerLocalRelease, assertExactCleanRelease, assertPreflightUnchanged, OWNER_LOCAL_RELEASE_STATEMENT } from "./private-owner-local-release.mjs";
+
+/**
+ * Local release checks run after the read-only preflight and before any write. Before and after them the tree must be the
+ * exact clean commit; after them the whole preflight is re-read and must match, and that fresh preflight is what apply uses.
+ */
+async function proveOwnerLocalRelease(options, first) {
+  assertExactCleanRelease(options, run);
+  const evidence = verifyOwnerLocalRelease(options);
+  assertExactCleanRelease(options, run);
+  const again = await preflightDeployment(options);
+  assertPreflightUnchanged(first, again);
+  again.releaseEvidence = evidence;
+  return again;
+}
 
 function secureDirectory(path, uid, gid) {
   try { mkdirSync(path, { mode: 0o700 }); chownSync(path, uid, gid); }
@@ -78,7 +93,10 @@ export async function applyDeployment(options, prepared) {
   secureDirectory(DEPLOY_BACKUPS, 0, 0);
   const backup = join(DEPLOY_BACKUPS, `${new Date().toISOString().replaceAll(/[-:.TZ]/gu, "")}-${randomBytes(6).toString("hex")}`);
   secureDirectory(backup, 0, 0);
-  const receipt = { schema_version: 1, phase: "PREPARED", expected_commit: options.expectedCommit, owner_ci_receipt: options.ciRunUrl,
+  if (options.ownerLocalRelease && prepared.releaseEvidence?.commit !== options.expectedCommit) deploymentError("DEPLOY_LOCAL_RELEASE_EVIDENCE_MISSING");
+  const receipt = { schema_version: 1, phase: "PREPARED", expected_commit: options.expectedCommit,
+    owner_ci_receipt: options.ownerLocalRelease ? OWNER_LOCAL_RELEASE_STATEMENT : options.ciRunUrl,
+    ...(options.ownerLocalRelease ? { release_evidence: prepared.releaseEvidence } : {}),
     source_vhost: options.vhost, source_vhost_sha256: prepared.vhostSha256, user: options.user, state: plan.state, was_active: prepared.active, was_enabled: prepared.enabled,
     created_key: false, created_user: false, targets: targets.map((target, index) => {
       const previous = currentTarget(target.path);
@@ -169,12 +187,15 @@ export function rollbackDeployment(directory, acknowledgeRuntimeRestart) {
 export async function main(argv = process.argv.slice(2)) {
   try {
     if (argv.length === 1 && argv[0] === "--help") {
-      console.log("Read deploy/README.md. Default: read-only Linux preflight/plan. --apply requires exact public commit, owner-provided CI run receipt and target/vhost CAS hashes. --rollback <private-backup-directory> --apply --acknowledge-runtime-restart restores only this namespace/unit/config; private state/key/user stay."); return 0;
+      console.log("Read deploy/README.md. Default: read-only Linux preflight/plan. --apply requires exact public commit, owner-provided CI run receipt (or --owner-local-release: commit must equal origin/main, the installer runs typecheck, rebuild-compare and deploy/manifest/startup tests itself and records them; receipt states that CI did not run) and target/vhost CAS hashes. --rollback <private-backup-directory> --apply --acknowledge-runtime-restart restores only this namespace/unit/config; private state/key/user stay."); return 0;
     }
     const options = parseDeploymentArguments(argv);
     if (options.rollback) { rollbackDeployment(options.rollback, options.acknowledgeRuntimeRestart); return 0; }
-    const prepared = await preflightDeployment(options);
-    console.log(JSON.stringify({ status: "PREFLIGHT_PASSED", expected_commit: options.expectedCommit, ci_receipt: options.ciRunUrl ?? "NOT_PROVIDED_PREFLIGHT_ONLY",
+    let prepared = await preflightDeployment(options);
+    if (options.ownerLocalRelease) prepared = await proveOwnerLocalRelease(options, prepared);
+    console.log(JSON.stringify({ status: "PREFLIGHT_PASSED", expected_commit: options.expectedCommit,
+      ci_receipt: options.ownerLocalRelease ? OWNER_LOCAL_RELEASE_STATEMENT : options.ciRunUrl ?? "NOT_PROVIDED_PREFLIGHT_ONLY",
+      ...(options.ownerLocalRelease ? { release_evidence: prepared.releaseEvidence } : {}),
       vhost_sha256: prepared.vhostSha256, runtime_active: prepared.active, targets: prepared.targets.map((target) => ({ path: target.path, before_sha256: target.expected, installed_sha256: sha256(target.content) })),
       unit: prepared.plan.unit, nginx: prepared.plan.nginx, config: prepared.plan.config }, null, 2));
     if (options.apply) await applyDeployment(options, prepared);

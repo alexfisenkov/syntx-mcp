@@ -69,7 +69,7 @@ function localRelease(overrides = {}) {
   const calls = [];
   let clock = Date.parse("2026-12-16T10:00:00Z");
   const clean = "ℹ tests 9\nℹ suites 0\nℹ pass 9\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n";
-  const deps = { workDirectory: work, now: () => new Date(clock += 1000),
+  const deps = { workDirectory: work, now: () => new Date(clock += 1000), uidBusy: () => overrides.uidBusy ?? false,
     lsRemote: (release) => { calls.push(["ls-remote", release]); return overrides.origin ?? `${"a".repeat(40)}\trefs/heads/main\n`; },
     spawn: (file, argv) => {
       calls.push([file, ...argv]);
@@ -113,6 +113,12 @@ test("owner local release refuses a commit that is not origin/main before runnin
     finally { rmSync(f.work, { recursive: true, force: true }); }
   }
   assert.equal(originMainFrom(`${sha("c")}\trefs/heads/x/refs/heads/main\n${sha("a")}\trefs/heads/main\n`), sha("a"), "exact ref is picked, not the first line");
+});
+
+test("owner local release refuses to start while any process runs as uid 65534", () => {
+  const f = localRelease({ uidBusy: true });
+  try { assert.throws(f.run, /DEPLOY_LOCAL_RELEASE_UID_BUSY/u); assert.equal(f.calls.length, 0, "nothing runs, not even ls-remote"); }
+  finally { rmSync(f.work, { recursive: true, force: true }); }
 });
 
 test("owner local release fails closed on a failed check, an unclean or missing summary, or a rebuild that differs from dist", () => {

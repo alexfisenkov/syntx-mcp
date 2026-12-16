@@ -22,7 +22,8 @@ export function localReleaseChecks(buildDirectory, summaryFile) {
   return [
     { name: "typecheck", args: [...TSC, "--noEmit"] },
     { name: "build", args: [...TSC, "--outDir", buildDirectory] },
-    // The summary goes to its own file (only the reporter writes there); counts come from its last lines.
+    // The summary goes to its own file. Test stdout is copied there too, so a test may print a fake summary early;
+    // counts come from the last matching lines, which the reporter writes after every test has finished.
     { name: "tests", args: ["--test", "--test-reporter=spec", `--test-reporter-destination=${summaryFile}`, "--test-concurrency=1", ...TESTS] }
   ];
 }
@@ -86,8 +87,17 @@ function failCheck(record, output) {
   deploymentError("DEPLOY_LOCAL_RELEASE_CHECK_FAILED");
 }
 
+/** Any process already running as uid 65534 (a check left after Ctrl-C, or another service) could touch the work tree. */
+function defaultUidBusy() {
+  const result = spawnSync("pgrep", ["-u", String(UNPRIVILEGED.uid)], { encoding: "utf8", timeout: 10_000 });
+  if (result.status === 1) return false;
+  if (result.status === 0) return true;
+  deploymentError("DEPLOY_LOCAL_RELEASE_UID_CHECK_FAILED");
+}
+
 export function verifyOwnerLocalRelease(options, deps = {}) {
   const spawn = deps.spawn ?? defaultSpawn, now = deps.now ?? (() => new Date());
+  if ((deps.uidBusy ?? defaultUidBusy)()) deploymentError("DEPLOY_LOCAL_RELEASE_UID_BUSY");
   const originMain = originMainFrom((deps.lsRemote ?? defaultLsRemote)(options.release));
   if (originMain !== options.expectedCommit) deploymentError("DEPLOY_LOCAL_RELEASE_NOT_ORIGIN_MAIN");
   const originCheckedAt = now().toISOString();

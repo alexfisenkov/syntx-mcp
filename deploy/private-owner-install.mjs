@@ -6,22 +6,20 @@ import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { parseDeploymentArguments, deploymentError, DEPLOY_BACKUPS, DEPLOY_NGINX, DEPLOY_UNIT, SERVICE_NAME } from "./private-owner-plan.mjs";
 import { preflightDeployment, run, sha256, currentTarget, assertTargetCAS } from "./private-owner-preflight.mjs";
-import { verifyOwnerLocalRelease, OWNER_LOCAL_RELEASE_STATEMENT } from "./private-owner-local-release.mjs";
+import { verifyOwnerLocalRelease, assertExactCleanRelease, assertPreflightUnchanged, OWNER_LOCAL_RELEASE_STATEMENT } from "./private-owner-local-release.mjs";
 
 /**
- * Local release checks run after the read-only preflight and before any write. Before and after them the tree must be
- * the exact commit with no untracked non-ignored files: an untracked source would compile into both the fresh build
- * and dist and pass the comparison without coming from the commit.
+ * Local release checks run after the read-only preflight and before any write. Before and after them the tree must be the
+ * exact clean commit; after them the whole preflight is re-read and must match, and that fresh preflight is what apply uses.
  */
-function exactCleanRelease(options) {
-  if (run("git", ["-C", options.release, "rev-parse", "HEAD"]) !== options.expectedCommit ||
-      run("git", ["-C", options.release, "status", "--porcelain", "--untracked-files=all"])) deploymentError("DEPLOY_RELEASE_COMMIT_OR_DIRTY_MISMATCH");
-}
-function proveOwnerLocalRelease(options) {
-  exactCleanRelease(options);
-  const evidence = verifyOwnerLocalRelease(options, { run });
-  exactCleanRelease(options);
-  return evidence;
+async function proveOwnerLocalRelease(options, first) {
+  assertExactCleanRelease(options, run);
+  const evidence = verifyOwnerLocalRelease(options);
+  assertExactCleanRelease(options, run);
+  const again = await preflightDeployment(options);
+  assertPreflightUnchanged(first, again);
+  again.releaseEvidence = evidence;
+  return again;
 }
 
 function secureDirectory(path, uid, gid) {
@@ -193,8 +191,8 @@ export async function main(argv = process.argv.slice(2)) {
     }
     const options = parseDeploymentArguments(argv);
     if (options.rollback) { rollbackDeployment(options.rollback, options.acknowledgeRuntimeRestart); return 0; }
-    const prepared = await preflightDeployment(options);
-    if (options.ownerLocalRelease) prepared.releaseEvidence = proveOwnerLocalRelease(options);
+    let prepared = await preflightDeployment(options);
+    if (options.ownerLocalRelease) prepared = await proveOwnerLocalRelease(options, prepared);
     console.log(JSON.stringify({ status: "PREFLIGHT_PASSED", expected_commit: options.expectedCommit,
       ci_receipt: options.ownerLocalRelease ? OWNER_LOCAL_RELEASE_STATEMENT : options.ciRunUrl ?? "NOT_PROVIDED_PREFLIGHT_ONLY",
       ...(options.ownerLocalRelease ? { release_evidence: prepared.releaseEvidence } : {}),

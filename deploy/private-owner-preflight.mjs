@@ -116,5 +116,6 @@ export async function preflightDeployment(options) {
     const pid = active ? run("systemctl", ["show", "--property=MainPID", "--value", "syntx-mcp-https.service"]) : "";
     if (!pid || !listening.includes(`pid=${pid},`)) deploymentError("DEPLOY_PORT_ALREADY_OWNED_BY_ANOTHER_PROCESS");
   }
-  return { plan, targets, account, active, enabled: enabledUnit(), vhostSha256: vhost.sha256 };
+  const listenerPids = [...listening.matchAll(/pid=(\d+)/gu)].map((match) => Number(match[1])).sort((a, b) => a - b);
+  return { plan, targets, account, active, enabled: enabledUnit(), vhostSha256: vhost.sha256, listenerPids };
 }

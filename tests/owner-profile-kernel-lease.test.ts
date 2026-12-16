@@ -91,15 +91,15 @@ test("marker judgement: other boot is dead even with a live pid, own pid is dead
   write(`pid=${process.ppid}\nboot=${boot("b")}\ninstance=${boot("c")}\n`);
   assert.equal(inspectOwnerMarker(path, boot("a")).owner, "dead", "written before a reboot: pid number now belongs to someone else");
   assert.equal(inspectOwnerMarker(path, boot("b")).owner, "live", "same boot, live pid");
-  assert.equal(inspectOwnerMarker(path, undefined).owner, "live", "no boot id available: judged by pid");
+  assert.equal(inspectOwnerMarker(path, null).owner, "live", "no boot id available: judged by pid");
   write(`pid=${process.pid}\ninstance=${boot("c")}\n`);
   assert.equal(inspectOwnerMarker(path, boot("a")).owner, "dead", "our own pid in a marker we do not hold");
   write(`pid=${process.ppid}\ninstance=${boot("c")}\n`);
   assert.equal(inspectOwnerMarker(path, boot("a")).owner, "live", "old format without boot: pid only");
   // macOS: boot time instead of a boot id, compared with a 120 s tolerance.
   write(`pid=${process.ppid}\nbootat=1000000\ninstance=${boot("c")}\n`);
-  assert.equal(inspectOwnerMarker(path, undefined, 1000000 + 3600).owner, "dead", "booted an hour later");
-  assert.equal(inspectOwnerMarker(path, undefined, 1000000 + 60).owner, "live", "within tolerance: same boot");
+  assert.equal(inspectOwnerMarker(path, null, 1000000 + 3600).owner, "dead", "booted an hour later");
+  assert.equal(inspectOwnerMarker(path, null, 1000000 + 60).owner, "live", "within tolerance: same boot");
   write("pid=1\ninstance=not-a-uuid\n");
   assert.equal(inspectOwnerMarker(path).owner, "invalid");
   assert.equal(inspectOwnerMarker(join(directory, "absent")).owner, "absent");
@@ -133,7 +133,7 @@ test("marker is written complete or not at all: temporary name plus link, EEXIST
   assert.throws(() => writeOwnerMarker(path, "other"), (error: unknown) => (error as NodeJS.ErrnoException).code === "EEXIST");
   assert.equal(readFileSync(path, "utf8"), "pid=1\ninstance=00000000-0000-4000-8000-000000000000\n");
   assert.deepEqual(readdirSync(directory), [MARKER], "no temporary file left behind");
-  if (currentBootId() !== undefined) assert.match(markerToken(), /^pid=\d+\nboot=[0-9a-f-]{36}\ninstance=/u);
+  if (currentBootId() !== null) assert.match(markerToken(), /^pid=\d+\nboot=[0-9a-f-]{36}\ninstance=/u);
   else assert.match(markerToken(), /^pid=\d+\nbootat=\d+\ninstance=/u, "no boot id (macOS): boot time from os.uptime()");
 });
 

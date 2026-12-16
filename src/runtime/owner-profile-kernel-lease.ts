@@ -68,11 +68,11 @@ export function acquireKernelLease(path: string): KernelLease {
 }
 
 /** Linux boot id; elsewhere none (a marker without boot is judged by its pid only). */
-export function currentBootId(read: (path: string) => string = (path) => readFileSync(path, "utf8")): string | undefined {
+export function currentBootId(read: (path: string) => string = (path) => readFileSync(path, "utf8")): string | null {
   try {
     const id = read("/proc/sys/kernel/random/boot_id").trim();
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id) ? id : undefined;
-  } catch { return undefined; }
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id) ? id : null;
+  } catch { return null; }
 }
 
 /** Where no boot id exists (macOS): boot time in whole seconds from os.uptime(); compared with BOOT_AT_TOLERANCE_S. */
@@ -84,7 +84,7 @@ const BOOT_AT_TOLERANCE_S = 120;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const MARKER = new RegExp(`^pid=([1-9][0-9]{0,9})\\n(?:boot=(${UUID})\\n|bootat=([1-9][0-9]{0,11})\\n)?instance=${UUID}\\n$`, "u");
 
-export function markerToken(bootId: string | undefined = currentBootId(), bootAt: number = currentBootAt()): string {
+export function markerToken(bootId: string | null = currentBootId(), bootAt: number = currentBootAt()): string {
   return `pid=${process.pid}\n${bootId ? `boot=${bootId}\n` : `bootat=${bootAt}\n`}instance=${randomUUID()}\n`;
 }
 
@@ -101,7 +101,7 @@ function alive(pid: number): boolean {
  * or a pid that no longer exists. "live": a running process of this boot (e.g. an older release). "invalid": not a
  * regular file or unknown content — always handled fail-closed.
  */
-export function inspectOwnerMarker(path: string, bootId: string | undefined = currentBootId(), bootAt: number = currentBootAt()): MarkerInspection {
+export function inspectOwnerMarker(path: string, bootId: string | null = currentBootId(), bootAt: number = currentBootAt()): MarkerInspection {
   let text: string, ino: number;
   try {
     const stat = lstatSync(path);
@@ -113,8 +113,8 @@ export function inspectOwnerMarker(path: string, bootId: string | undefined = cu
   const match = MARKER.exec(text);
   if (!match) return { owner: "invalid", text, ino };
   const pid = Number(match[1]), markerBoot = match[2], markerBootAt = match[3] === undefined ? undefined : Number(match[3]);
-  if (markerBoot !== undefined && bootId !== undefined && markerBoot !== bootId) return { owner: "dead", text, ino };
-  if (markerBootAt !== undefined && bootId === undefined && Math.abs(markerBootAt - bootAt) > BOOT_AT_TOLERANCE_S) return { owner: "dead", text, ino };
+  if (markerBoot !== undefined && bootId !== null && markerBoot !== bootId) return { owner: "dead", text, ino };
+  if (markerBootAt !== undefined && bootId === null && Math.abs(markerBootAt - bootAt) > BOOT_AT_TOLERANCE_S) return { owner: "dead", text, ino };
   if (pid === process.pid) return { owner: "dead", text, ino };
   return { owner: alive(pid) ? "live" : "dead", text, ino };
 }
@@ -124,7 +124,7 @@ export function inspectOwnerMarker(path: string, bootId: string | undefined = cu
  * re-read, so a marker replaced between inspection and removal is put back instead of deleted. Anything but a dead
  * owner's marker fails closed and is left untouched. Returns true when a dead owner's marker was reclaimed.
  */
-export function removeDeadOwnerMarker(path: string, bootId: string | undefined = currentBootId()): boolean {
+export function removeDeadOwnerMarker(path: string, bootId: string | null = currentBootId()): boolean {
   return reclaimInspectedMarker(path, inspectOwnerMarker(path, bootId));
 }
 

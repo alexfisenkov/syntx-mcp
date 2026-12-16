@@ -39,6 +39,7 @@ export interface PrivateOwnerAuthProfile {
 const DATABASE_FILENAME = "auth-links.sqlite";
 const DATABASE_SIDECAR_SUFFIXES = ["-wal", "-shm"] as const;
 const PROFILE_LOCK_FILENAME = ".syntx-owner-generation.lock";
+// Kernel lease file, used here only to reject it as a key path. NO node:fs I/O on it (owner-profile-kernel-lease.ts).
 const PROFILE_LEASE_FILENAME = ".syntx-owner-generation.lease";
 const DATABASE_PATH_ENV = OWNER_AUTH_PROFILE_DIRECTORY_ENV;
 const KEY_PATH_ENV = OWNER_AUTH_KEY_FILE_ENV;

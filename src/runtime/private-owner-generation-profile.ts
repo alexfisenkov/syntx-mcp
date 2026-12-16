@@ -5,10 +5,9 @@ import type { PrivateOwnerAuthProfile } from "../auth/private-owner-auth-profile
 import type { GenerationTransactionStore } from "../storage/generation-transaction-store.js";
 import { SqliteGenerationTransactionStore } from "../storage/sqlite-generation-transaction-store.js";
 import { join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
-import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import type { DurableOwnerGenerationRuntime, DurableOwnerGenerationRuntimeOptions, DurableOwnerRuntimeLease } from "./durable-owner-generation-runtime.js";
-import { acquireKernelLease, removeDeadOwnerMarker } from "./owner-profile-kernel-lease.js";
+import { acquireKernelLease, markerToken, removeDeadOwnerMarker, writeOwnerMarker } from "./owner-profile-kernel-lease.js";
 
 interface OwnedLeaseBinding {
   readonly profileDirectory: string;
@@ -23,6 +22,7 @@ interface BorrowedLeaseBinding extends OwnedLeaseBinding {
 const ownedLeases = new WeakMap<object, OwnedLeaseBinding>();
 const borrowedLeases = new WeakMap<object, BorrowedLeaseBinding>();
 const PROFILE_LOCK_FILENAME = ".syntx-owner-generation.lock";
+// Kernel lease file: NO node:fs I/O on it — closing any descriptor drops the fcntl lock (owner-profile-kernel-lease.ts).
 const PROFILE_LEASE_FILENAME = ".syntx-owner-generation.lease";
 
 export interface BorrowedOwnerProfileLease {
@@ -66,21 +66,16 @@ export function acquireOwnerProfileLease(profileDirectory: string): DurableOwner
   assertOwnerProfileDirectory(resolved);
   const kernelLease = acquireKernelLease(join(resolved, PROFILE_LEASE_FILENAME));
   const lockPath = join(resolved, PROFILE_LOCK_FILENAME);
-  const token = `pid=${process.pid}\ninstance=${randomUUID()}\n`;
-  let descriptor: number;
+  const token = markerToken();
   try {
     removeDeadOwnerMarker(lockPath);
-    descriptor = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    writeOwnerMarker(lockPath, token);
   } catch (error) {
     kernelLease.release();
     if (error instanceof Error && (error.message === "OWNER_GENERATION_PROFILE_ALREADY_RUNNING" ||
         ("code" in error && error.code === "EEXIST"))) throw new Error("OWNER_GENERATION_PROFILE_ALREADY_RUNNING");
     throw new Error("OWNER_GENERATION_PROFILE_LOCK_FAILED");
   }
-  try {
-    writeSync(descriptor, token);
-    fsyncSync(descriptor);
-  } finally { closeSync(descriptor); }
   syncDirectory(resolved);
 
   let released = false;

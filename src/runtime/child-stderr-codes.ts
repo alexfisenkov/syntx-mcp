@@ -3,6 +3,8 @@ import { stableCodesIn } from "../transports/failure-diagnostic.js";
 
 const MAX_CODES = 16;
 const MAX_LINE_CHARS = 8 * 1024;
+/** Only lines the owner runtime writes for the operator are read; any other stderr text is drained and dropped. */
+export const CHILD_DIAGNOSTIC_PREFIXES = Object.freeze(["OWNER_STDIO_STARTUP_FAILED "]);
 
 export interface ChildStderrCodes {
   /** Last stable codes seen on the child's stderr, oldest first. */
@@ -14,14 +16,15 @@ export interface ChildStderrCodes {
 }
 
 /**
- * Drains the child's stderr (so the pipe never blocks it) and keeps only stable UPPER_SNAKE codes from it — no
- * messages, paths or configuration values. Until 16.12.2026 the stream was ignored, and a child refusing to start
+ * Drains the child's stderr (so the pipe never blocks it) and keeps only stable UPPER_SNAKE codes from lines with a
+ * known diagnostic prefix (CHILD_DIAGNOSTIC_PREFIXES) — no other lines, messages, paths or configuration values. Until 16.12.2026 the stream was ignored, and a child refusing to start
  * (a stale profile lease) showed up in the gateway journal only as MCP ConnectionClosed (-32000).
  */
 export function relayChildStderrCodes(stream: Stream | null | undefined, log: (line: string) => void = console.error): ChildStderrCodes {
   const seen: string[] = [];
   let partial = "";
   const take = (line: string) => {
+    if (!CHILD_DIAGNOSTIC_PREFIXES.some((prefix) => line.startsWith(prefix))) return;
     for (const code of stableCodesIn(line.slice(0, MAX_LINE_CHARS))) {
       const index = seen.indexOf(code);
       if (index !== -1) seen.splice(index, 1);
@@ -46,7 +49,7 @@ export function relayChildStderrCodes(stream: Stream | null | undefined, log: (l
       const timer = setTimeout(resolve, ms);
       waiters.push(() => { clearTimeout(timer); resolve(); });
     }),
-    codes: () => (partial ? [...seen, ...stableCodesIn(partial.slice(0, MAX_LINE_CHARS))].slice(-MAX_CODES) : [...seen]),
+    codes: () => [...seen],
     report(event, onlyIfCodes = false) {
       const codes = this.codes();
       if (onlyIfCodes && codes.length === 0) return;

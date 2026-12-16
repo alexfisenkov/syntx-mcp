@@ -159,6 +159,8 @@ export class RemoteOwnerStdioBridge {
   }
   /** Operator must reconcile unknown work before explicitly restarting the service. Never a model-callable reset. */
   markMutationResponseLost(): void { this.#paidCircuitOpen = true; }
+  /** Startup fuse (owner-startup-fuse.ts): paid calls refused from the first request; read-only reconciliation allowed. */
+  openPaidCircuitAtStart(): void { this.#paidCircuitOpen = true; }
   createServer(responseContext?: RemoteOwnerResponseContext): Server {
     const server = new Server({ name: "syntx-private-owner-https", version: "1.0.0" }, { capabilities: { tools: {}, resources: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => {

@@ -12,6 +12,7 @@ import { loadRemoteOwnerLaunchConfig, remoteOwnerChildConfiguration } from "./ht
 import { withOmittedAuthArguments } from "./omitted-auth-arguments.js";
 import { isMainModule } from "./is-main.js";
 import { remoteOwnerFailureDiagnostic } from "./failure-diagnostic.js";
+import { acknowledgeOwnerReconciled, inspectOwnerStartupFuse } from "../runtime/owner-startup-fuse.js";
 
 export { remoteOwnerFailureDiagnostic };
 
@@ -140,10 +141,10 @@ export function createRemoteOwnerHttpsServer(options: RemoteOwnerHttpsServerOpti
 export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promise<number> {
   try {
     if (argv.length === 1 && argv[0] === "--help") {
-      console.log("Usage: syntx-mcp-https serve | init | pending | approve <pending-id>\nSet SYNTX_HTTPS_CONFIG_FILE to a private 0600 JSON launch configuration outside the package."); return 0;
+      console.log("Usage: syntx-mcp-https serve | init | pending | approve <pending-id> | reconciled\nSet SYNTX_HTTPS_CONFIG_FILE to a private 0600 JSON launch configuration outside the package.\n`reconciled`: after an unclean previous run, confirm that unknown paid work was reconciled; paid calls stay refused until then (restart afterwards)."); return 0;
     }
     const [command, id] = argv;
-    if (!["serve", "init", "pending", "approve"].includes(command ?? "") || argv.length !== (command === "approve" ? 2 : 1)) throw new Error("REMOTE_OWNER_ARGUMENTS_INVALID");
+    if (!["serve", "init", "pending", "approve", "reconciled"].includes(command ?? "") || argv.length !== (command === "approve" ? 2 : 1)) throw new Error("REMOTE_OWNER_ARGUMENTS_INVALID");
     const path = process.env.SYNTX_HTTPS_CONFIG_FILE;
     if (!path) throw new Error("REMOTE_OWNER_CONFIG_FILE_REQUIRED");
     const config = loadRemoteOwnerLaunchConfig(path);
@@ -152,12 +153,18 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
       console.log(JSON.stringify(listRemoteOwnerPending(config.stateDirectory).map(({ nonce_hash: _nonce, ...view }) => view), null, 2)); return 0;
     }
     if (command === "approve") { approveRemoteOwnerPending(config.stateDirectory, id!); console.log(`Approved private owner request ${id}.`); return 0; }
+    const profileDirectory = config.child.environment.SYNTX_OWNER_AUTH_PROFILE_DIRECTORY;
+    if (!profileDirectory) throw new Error("REMOTE_OWNER_PRIVATE_MEDIA_PROFILE_REQUIRED");
+    if (command === "reconciled") { acknowledgeOwnerReconciled(profileDirectory); console.log("Owner reconciliation acknowledged; restart the service to accept paid calls."); return 0; }
+    // Decided before the child starts: it would reclaim a dead owner's marker (owner-startup-fuse.ts).
+    const fuse = inspectOwnerStartupFuse(profileDirectory);
     const oauth = new RemoteOwnerOAuthProvider({ stateDirectory: config.stateDirectory, issuer: `${config.publicOrigin}${config.basePath}/`, resource: `${config.publicOrigin}${config.basePath}/mcp`,
       ownerSubject: config.ownerSubject, redirectUris: config.redirectUris, allowLoopbackRedirects: config.allowLoopbackRedirects });
     let runtime: RemoteOwnerHttpsServer;
     let bridge: RemoteOwnerStdioBridge;
     try {
       bridge = new RemoteOwnerStdioBridge(createRemoteOwnerStdioFactory(remoteOwnerChildConfiguration(config)));
+      if (fuse.open) { bridge.openPaidCircuitAtStart(); console.error(`REMOTE_OWNER_PAID_CIRCUIT_OPEN_AT_START reasons=${fuse.reasons.join(",")}`); }
       runtime = createRemoteOwnerHttpsServer({ oauth, bridge, allowedOrigins: config.allowedOrigins, maxBodyBytes: config.maxBodyBytes });
     } catch (error) { oauth.close(); throw error; }
     let stopping = false;

@@ -2,9 +2,11 @@
 Description=Private owner SYNTX MCP HTTPS upstream
 After=network-online.target
 Wants=network-online.target
-# No start-rate lockout: a burst of failures (e.g. a mass restart after package upgrades) must not
-# leave the upstream failed until manual reset-failed. Restart delay backs off instead (see below).
-StartLimitIntervalSec=0
+# A short failure burst (e.g. a mass restart after package upgrades) must not lock the upstream:
+# restart delay backs off (see below), and only 10 failed starts within 2 h (about an hour of
+# backoff) leave the unit "failed", so a persistent fault still becomes visible to monitoring.
+StartLimitIntervalSec=2h
+StartLimitBurst=10
 
 [Service]
 Type=simple

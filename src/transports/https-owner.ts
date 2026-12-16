@@ -12,7 +12,27 @@ import { loadRemoteOwnerLaunchConfig, remoteOwnerChildConfiguration } from "./ht
 import { withOmittedAuthArguments } from "./omitted-auth-arguments.js";
 import { isMainModule } from "./is-main.js";
 import { remoteOwnerFailureDiagnostic } from "./failure-diagnostic.js";
-import { acknowledgeOwnerReconciled, inspectOwnerStartupFuse } from "../runtime/owner-startup-fuse.js";
+import { acknowledgeOwnerReconciled, claimGatewayRun, inspectOwnerStartupFuse } from "../runtime/owner-startup-fuse.js";
+import { createInterface } from "node:readline/promises";
+
+export const RECONCILED_CONFIRMATION = "reconciled";
+
+/**
+ * Operator-only: an interactive terminal and the typed word are required, so no script, pipe, web or model path can
+ * acknowledge. The service must be stopped (acknowledgeOwnerReconciled refuses otherwise).
+ */
+export async function reconciledCommand(profileDirectory: string, io: { input: NodeJS.ReadableStream & { isTTY?: boolean }; output: NodeJS.WritableStream } =
+  { input: process.stdin, output: process.stdout }): Promise<number> {
+  if (io.input.isTTY !== true) throw new Error("OWNER_RECONCILE_REQUIRES_TERMINAL");
+  const prompt = createInterface({ input: io.input, output: io.output, terminal: false });
+  let answer: string;
+  try { answer = await prompt.question(`Paid work of unknown outcome was reconciled (provider history / read-only tools) and the service is stopped. Type "${RECONCILED_CONFIRMATION}" to confirm: `); }
+  finally { prompt.close(); }
+  if (answer.trim() !== RECONCILED_CONFIRMATION) throw new Error("OWNER_RECONCILE_NOT_CONFIRMED");
+  acknowledgeOwnerReconciled(profileDirectory);
+  io.output.write("Owner reconciliation acknowledged. Start the service to accept paid calls.\n");
+  return 0;
+}
 
 export { remoteOwnerFailureDiagnostic };
 
@@ -155,9 +175,12 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
     if (command === "approve") { approveRemoteOwnerPending(config.stateDirectory, id!); console.log(`Approved private owner request ${id}.`); return 0; }
     const profileDirectory = config.child.environment.SYNTX_OWNER_AUTH_PROFILE_DIRECTORY;
     if (!profileDirectory) throw new Error("REMOTE_OWNER_PRIVATE_MEDIA_PROFILE_REQUIRED");
-    if (command === "reconciled") { acknowledgeOwnerReconciled(profileDirectory); console.log("Owner reconciliation acknowledged; restart the service to accept paid calls."); return 0; }
-    // Decided before the child starts: it would reclaim a dead owner's marker (owner-startup-fuse.ts).
-    const fuse = inspectOwnerStartupFuse(profileDirectory);
+    if (command === "reconciled") return await reconciledCommand(profileDirectory);
+    // Decided before the child starts: it would reclaim a dead owner's marker (owner-startup-fuse.ts). Both may throw
+    // (gateway already running, reconcile flag unwritable): the start stops instead of running unprotected.
+    const endGatewayRun = claimGatewayRun(profileDirectory);
+    let fuse: ReturnType<typeof inspectOwnerStartupFuse>;
+    try { fuse = inspectOwnerStartupFuse(profileDirectory); } catch (error) { endGatewayRun(true); throw error; }
     const oauth = new RemoteOwnerOAuthProvider({ stateDirectory: config.stateDirectory, issuer: `${config.publicOrigin}${config.basePath}/`, resource: `${config.publicOrigin}${config.basePath}/mcp`,
       ownerSubject: config.ownerSubject, redirectUris: config.redirectUris, allowLoopbackRedirects: config.allowLoopbackRedirects });
     let runtime: RemoteOwnerHttpsServer;
@@ -166,7 +189,9 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
       bridge = new RemoteOwnerStdioBridge(createRemoteOwnerStdioFactory(remoteOwnerChildConfiguration(config)));
       if (fuse.open) { bridge.openPaidCircuitAtStart(); console.error(`REMOTE_OWNER_PAID_CIRCUIT_OPEN_AT_START reasons=${fuse.reasons.join(",")}`); }
       runtime = createRemoteOwnerHttpsServer({ oauth, bridge, allowedOrigins: config.allowedOrigins, maxBodyBytes: config.maxBodyBytes });
-    } catch (error) { oauth.close(); throw error; }
+    } catch (error) { oauth.close(); endGatewayRun(true); throw error; }
+    // Only a completed close ends the run marker cleanly; an open paid circuit writes the reconcile flag first.
+    const endRun = () => endGatewayRun(bridge.unsettledPaidWorkThisRun());
     let stopping = false;
     let stopClose: Promise<void> | undefined;
     const clearStopHandlers = () => { process.off("SIGINT", stop); process.off("SIGTERM", stop); };
@@ -174,10 +199,10 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
       if (stopping) return;
       stopping = true;
       stopClose = runtime.close();
-      void stopClose.then(clearStopHandlers, () => { process.exitCode = 1; console.error("REMOTE_OWNER_SHUTDOWN_INCOMPLETE"); clearStopHandlers(); });
+      void stopClose.then(() => { endRun(); clearStopHandlers(); }, () => { process.exitCode = 1; console.error("REMOTE_OWNER_SHUTDOWN_INCOMPLETE"); clearStopHandlers(); });
     };
     const stopped = async (): Promise<number> => {
-      try { await (stopClose ?? runtime.close()); return 0; }
+      try { await (stopClose ?? runtime.close()); endRun(); return 0; }
       catch { return 1; }
       finally { clearStopHandlers(); }
     };
@@ -194,6 +219,7 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
       if (stopping) return await stopped();
       clearStopHandlers();
       await runtime.close();
+      endRun();
       throw error;
     }
     console.error("Private owner HTTPS upstream listening on loopback."); return 0;

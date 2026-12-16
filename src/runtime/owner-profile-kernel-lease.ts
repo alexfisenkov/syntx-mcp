@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fsyncSync, linkSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { uptime } from "node:os";
 
 /**
  * Kernel-held profile lease: an open SQLite connection that keeps an EXCLUSIVE transaction holds an fcntl lock on the
@@ -74,11 +75,17 @@ export function currentBootId(read: (path: string) => string = (path) => readFil
   } catch { return undefined; }
 }
 
-const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const MARKER = new RegExp(`^pid=([1-9][0-9]{0,9})\\n(?:boot=(${UUID})\\n)?instance=${UUID}\\n$`, "u");
+/** Where no boot id exists (macOS): boot time in whole seconds from os.uptime(); compared with BOOT_AT_TOLERANCE_S. */
+export function currentBootAt(now: number = Date.now(), uptimeSeconds: number = uptime()): number {
+  return Math.round(now / 1000 - uptimeSeconds);
+}
+const BOOT_AT_TOLERANCE_S = 120;
 
-export function markerToken(bootId: string | undefined = currentBootId()): string {
-  return `pid=${process.pid}\n${bootId ? `boot=${bootId}\n` : ""}instance=${randomUUID()}\n`;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const MARKER = new RegExp(`^pid=([1-9][0-9]{0,9})\\n(?:boot=(${UUID})\\n|bootat=([1-9][0-9]{0,11})\\n)?instance=${UUID}\\n$`, "u");
+
+export function markerToken(bootId: string | undefined = currentBootId(), bootAt: number = currentBootAt()): string {
+  return `pid=${process.pid}\n${bootId ? `boot=${bootId}\n` : `bootat=${bootAt}\n`}instance=${randomUUID()}\n`;
 }
 
 export type MarkerOwner = "absent" | "dead" | "live" | "invalid";
@@ -94,7 +101,7 @@ function alive(pid: number): boolean {
  * or a pid that no longer exists. "live": a running process of this boot (e.g. an older release). "invalid": not a
  * regular file or unknown content — always handled fail-closed.
  */
-export function inspectOwnerMarker(path: string, bootId: string | undefined = currentBootId()): MarkerInspection {
+export function inspectOwnerMarker(path: string, bootId: string | undefined = currentBootId(), bootAt: number = currentBootAt()): MarkerInspection {
   let text: string, ino: number;
   try {
     const stat = lstatSync(path);
@@ -105,8 +112,9 @@ export function inspectOwnerMarker(path: string, bootId: string | undefined = cu
   }
   const match = MARKER.exec(text);
   if (!match) return { owner: "invalid", text, ino };
-  const pid = Number(match[1]), markerBoot = match[2];
+  const pid = Number(match[1]), markerBoot = match[2], markerBootAt = match[3] === undefined ? undefined : Number(match[3]);
   if (markerBoot !== undefined && bootId !== undefined && markerBoot !== bootId) return { owner: "dead", text, ino };
+  if (markerBootAt !== undefined && bootId === undefined && Math.abs(markerBootAt - bootAt) > BOOT_AT_TOLERANCE_S) return { owner: "dead", text, ino };
   if (pid === process.pid) return { owner: "dead", text, ino };
   return { owner: alive(pid) ? "live" : "dead", text, ino };
 }

@@ -75,6 +75,7 @@ export class RemoteOwnerStdioBridge {
   #tools: Promise<Tool[]> | undefined;
   #lost = false;
   #paidCircuitOpen = false;
+  #paidDispatched = false;
   #closing = false;
   #closePromise: Promise<void> | undefined;
   readonly #calls = new Set<Promise<CallToolResult>>();
@@ -125,6 +126,7 @@ export class RemoteOwnerStdioBridge {
           responseContext.onMutatingDispatch();
         }
         dispatched = true;
+        if (paid) this.#paidDispatched = true;
         return await port.callTool(name, prepared.arguments);
       }
       catch {
@@ -161,6 +163,13 @@ export class RemoteOwnerStdioBridge {
   markMutationResponseLost(): void { this.#paidCircuitOpen = true; }
   /** Startup fuse (owner-startup-fuse.ts): paid calls refused from the first request; read-only reconciliation allowed. */
   openPaidCircuitAtStart(): void { this.#paidCircuitOpen = true; }
+  /** Diagnostic view of the circuit (open from the start fuse, a lost child, or an unknown paid outcome). */
+  paidCircuitIsOpen(): boolean { return this.#paidCircuitOpen; }
+  /**
+   * Read on clean stop: this run may have left paid work of unknown outcome only if a paid call was dispatched to the
+   * child AND the circuit opened. A child that failed to start (circuit open via onLost) never received paid work.
+   */
+  unsettledPaidWorkThisRun(): boolean { return this.#paidCircuitOpen && this.#paidDispatched; }
   createServer(responseContext?: RemoteOwnerResponseContext): Server {
     const server = new Server({ name: "syntx-private-owner-https", version: "1.0.0" }, { capabilities: { tools: {}, resources: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => {

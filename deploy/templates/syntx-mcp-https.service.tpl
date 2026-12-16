@@ -2,8 +2,9 @@
 Description=Private owner SYNTX MCP HTTPS upstream
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=300
-StartLimitBurst=3
+# No start-rate lockout: a burst of failures (e.g. a mass restart after package upgrades) must not
+# leave the upstream failed until manual reset-failed. Restart delay backs off instead (see below).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -37,7 +38,11 @@ KillMode=mixed
 KillSignal=SIGTERM
 # Restart never dispatches/replays work; process-local circuit/reference/recovery context is lost.
 Restart=on-failure
+# Backoff 10 s -> 15 min over 8 steps (systemd >= 254). Each failed start still passes through
+# "failed", so OnFailure= hooks keep firing (RestartMode=normal).
 RestartSec=10
+RestartSteps=8
+RestartMaxDelaySec=15min
 StandardOutput=journal
 StandardError=journal
 

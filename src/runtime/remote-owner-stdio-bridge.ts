@@ -35,7 +35,8 @@ export function createRemoteOwnerStdioFactory(config: RemoteOwnerChildConfigurat
     const transport = new StdioClientTransport({ ...selected, maxBufferSize: 64 * 1024 * 1024, stderr: "ignore" });
     client.onclose = onLost;
     try { await client.connect(transport as unknown as Transport, { timeout: 30_000 }); }
-    catch { await transport.close(); throw new Error("REMOTE_OWNER_CHILD_START_FAILED"); }
+    // cause is kept for the operator diagnostic only; https-owner prints its name and code, never its message.
+    catch (error) { await transport.close(); throw new Error("REMOTE_OWNER_CHILD_START_FAILED", { cause: error }); }
     return {
       listTools: (cursor) => client.listTools(cursor === undefined ? {} : { cursor }, { timeout: 30_000 }),
       listResources: (cursor) => client.listResources(cursor === undefined ? {} : { cursor }, { timeout: 30_000 }),
@@ -73,8 +74,8 @@ export class RemoteOwnerStdioBridge {
   async ready(): Promise<void> { await this.#getPort(); }
   async #getPort(): Promise<RemoteOwnerChildPort> {
     if (this.#closing || this.#lost) throw new Error("REMOTE_OWNER_BRIDGE_UNAVAILABLE");
-    this.#port ??= this.#factory(() => { this.#lost = true; this.#paidCircuitOpen = true; }).catch(() => {
-      this.#lost = true; throw new Error("REMOTE_OWNER_BRIDGE_UNAVAILABLE");
+    this.#port ??= this.#factory(() => { this.#lost = true; this.#paidCircuitOpen = true; }).catch((error: unknown) => {
+      this.#lost = true; throw new Error("REMOTE_OWNER_BRIDGE_UNAVAILABLE", { cause: error });
     });
     return this.#port;
   }

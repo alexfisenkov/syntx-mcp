@@ -24,6 +24,10 @@ test("deployment planner is inert by default and confines nginx to namespace plu
   assert.match(plan.unit, /^WorkingDirectory=\/opt\/syntx\/releases\/public-0123$/mu);
   assert.match(plan.unit, /^ReadWritePaths=\/var\/lib\/syntx-mcp$/mu);
   assert.match(plan.unit, /^KillMode=mixed$/mu); assert.doesNotMatch(plan.unit, /KillMode=control-group/u);
+  // A failure burst must not lock the upstream quickly (backoff), but a persistent fault must end in "failed".
+  assert.match(plan.unit, /^StartLimitIntervalSec=2h$/mu); assert.match(plan.unit, /^StartLimitBurst=10$/mu);
+  assert.match(plan.unit, /^Restart=on-failure$/mu); assert.match(plan.unit, /^RestartSteps=8$/mu); assert.match(plan.unit, /^RestartMaxDelaySec=15min$/mu);
+  assert.doesNotMatch(plan.unit, /^RestartMode=direct$/mu);
   assert.match(plan.unit, /User=syntx-mcp/u); assert.match(plan.unit, /ProtectSystem=strict/u); assert.equal(plan.unit.includes("@@"), false);
 });
 test("deployment arguments reject route/header/command injection, unknown flags and apply without CI receipt", () => {

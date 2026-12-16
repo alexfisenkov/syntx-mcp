@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { remoteOwnerFailureDiagnostic } from "../src/transports/https-owner.js";
 
 const root = realpathSync(process.cwd());
 const entry = process.env.SYNTX_TEST_HTTPS_ENTRY ?? join(root, "dist/src/transports/https-owner.js");
@@ -83,8 +84,10 @@ async function fixture(mode: "normal" | "fail") {
       SYNTX_TEST_MODE: mode, SYNTX_TEST_PID_FILE: pidFile, SYNTX_TEST_ALLOW_INIT: allowInit,
       SYNTX_TEST_LIST_SEEN: listSeen, SYNTX_TEST_ALLOW_LIST: allowList } } }), { mode: 0o600 });
   const gateway = spawn(process.execPath, [entry, "serve"], { cwd: root,
-    env: { HOME: directory, PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C", SYNTX_HTTPS_CONFIG_FILE: config }, stdio: "ignore" });
-  return { directory, port, gateway, pidFile, allowInit, listSeen, allowList, close: async () => {
+    env: { HOME: directory, PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C", SYNTX_HTTPS_CONFIG_FILE: config }, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  gateway.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  return { directory, port, gateway, pidFile, allowInit, listSeen, allowList, stderr: () => stderr, close: async () => {
     if (gateway.exitCode === null && gateway.signalCode === null) gateway.kill("SIGTERM");
     try { await waitExit(gateway); } catch { gateway.kill("SIGKILL"); await waitExit(gateway); }
     rmSync(directory, { recursive: true, force: true });
@@ -122,7 +125,27 @@ test("CLI warm failure exits before binding and closes its child", { timeout: 10
     assert.equal(await waitExit(f.gateway), 1);
     await waitDead(childPid);
     assert.equal(await health(f.port), null);
+    // The operator sees which stage failed (stable codes), never launch paths or other configuration values.
+    const line = f.stderr().trim();
+    assert.match(line, /^REMOTE_OWNER_HTTPS_CONFIGURATION_OR_OPERATION_FAILED name=Error reason=REMOTE_OWNER_BRIDGE_UNAVAILABLE <- name=Error reason=REMOTE_OWNER_CHILD_START_FAILED/u);
+    assert.equal(line.includes(f.directory), false);
+    assert.equal(line.includes("owner.example"), false);
   } finally { await f.close(); }
+});
+
+test("startup failure diagnostic prints names, stable codes and syscalls only", () => {
+  const spawnError = Object.assign(new Error("spawn /var/lib/private/launch-secret ENOENT"), { code: "ENOENT", syscall: "spawn", path: "/var/lib/private/launch-secret" });
+  const nested = new Error("REMOTE_OWNER_BRIDGE_UNAVAILABLE", { cause: new Error("REMOTE_OWNER_CHILD_START_FAILED", { cause: spawnError }) });
+  assert.equal(remoteOwnerFailureDiagnostic(nested),
+    "name=Error reason=REMOTE_OWNER_BRIDGE_UNAVAILABLE <- name=Error reason=REMOTE_OWNER_CHILD_START_FAILED <- name=Error code=ENOENT syscall=spawn");
+  const mcpLike = Object.assign(new Error("MCP error -32000: Connection closed"), { name: "McpError", code: -32000 });
+  assert.equal(remoteOwnerFailureDiagnostic(mcpLike), "name=McpError code=-32000");
+  const leaky = Object.assign(new Error("https://owner.example token=abc"), { name: "bad name; rm", code: "lower case value" });
+  assert.equal(remoteOwnerFailureDiagnostic(leaky), "name=unknown");
+  assert.equal(remoteOwnerFailureDiagnostic("raw string with /secret/path"), "thrown=string");
+  let deep: Error = new Error("REMOTE_OWNER_LEVEL_0");
+  for (let i = 1; i < 10; i++) deep = new Error(`REMOTE_OWNER_LEVEL_${i}`, { cause: deep });
+  assert.equal(remoteOwnerFailureDiagnostic(deep).split(" <- ").length, 4);
 });
 
 test("SIGTERM during tools warm closes child and never binds listener", { timeout: 15_000, skip: posixFixtureOnly }, async () => {

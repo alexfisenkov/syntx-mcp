@@ -2,8 +2,11 @@
 Description=Private owner SYNTX MCP HTTPS upstream
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=300
-StartLimitBurst=3
+# A short failure burst (e.g. a mass restart after package upgrades) must not lock the upstream:
+# restart delay backs off (see below), and only 10 failed starts within 2 h (about an hour of
+# backoff) leave the unit "failed", so a persistent fault still becomes visible to monitoring.
+StartLimitIntervalSec=2h
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -37,7 +40,11 @@ KillMode=mixed
 KillSignal=SIGTERM
 # Restart never dispatches/replays work; process-local circuit/reference/recovery context is lost.
 Restart=on-failure
+# Backoff 10 s -> 15 min over 8 steps (systemd >= 254). Each failed start still passes through
+# "failed", so OnFailure= hooks keep firing (RestartMode=normal).
 RestartSec=10
+RestartSteps=8
+RestartMaxDelaySec=15min
 StandardOutput=journal
 StandardError=journal
 

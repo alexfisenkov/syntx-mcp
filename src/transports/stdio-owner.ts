@@ -13,6 +13,8 @@ import {
   type PrivateOwnerAuthProfile
 } from "../auth/private-owner-auth-profile.js";
 import { isMainModule } from "./is-main.js";
+import { remoteOwnerFailureDiagnostic } from "./failure-diagnostic.js";
+import { withOwnerPaidFuse } from "../runtime/owner-paid-fuse.js";
 import { handoffPreparedUpdate, isSelfUpdateEnabled } from "../application/mcp-self-update-service.js";
 import { runStdioServer } from "./stdio.js";
 import { withOmittedAuthArguments } from "./omitted-auth-arguments.js";
@@ -973,7 +975,13 @@ export async function runObservedOwnerStdioServer(input: Readable = process.stdi
       };
     }
     const server = createMcpServer(runtime.application, serverOptions);
-    profileTransport = withOmittedAuthArguments(new StdioServerTransport(input, process.stdout, { maxBufferSize: readOwnerStdioMaxBufferBytes(process.env.SYNTX_STDIO_MAX_BUFFER_BYTES) }));
+    // Owner paid fuse on the profile transport: refuses paid calls while the reconcile flag exists and records paid
+    // work the lease must flag on release (owner-paid-fuse.ts). Same protection behind the gateway and as local stdio.
+    profileTransport = withOwnerPaidFuse(
+      withOmittedAuthArguments(new StdioServerTransport(input, process.stdout, { maxBufferSize: readOwnerStdioMaxBufferBytes(process.env.SYNTX_STDIO_MAX_BUFFER_BYTES) })),
+      privateAuthProfile.profileDirectory
+    );
+    closeOnSigterm(input);
     if (durableManager === undefined) {
       const referenceService = runtime.serverOptions.ownerImageReferences;
       const grokReferenceService = runtime.serverOptions.ownerGrokImageReferences;
@@ -1230,6 +1238,14 @@ export async function runObservedOwnerStdioServer(input: Readable = process.stdi
     }
     throw error;
   }
+}
+
+/**
+ * SIGTERM closes the owner exactly like stdin EOF: the EOF closers (below) release the profile lease cleanly, so a
+ * slow but orderly stop is not mistaken for a dead owner (which would raise the reconcile flag on the next start).
+ */
+export function closeOnSigterm(input: Readable, signals: Pick<NodeJS.Process, "once"> = process): void {
+  signals.once("SIGTERM", () => { input.emit("end"); });
 }
 
 /** Attach profile cleanup to stdio EOF without replacing the existing handler. */
@@ -1519,8 +1535,10 @@ function loadDurableGenerationRegistryV2(): GenerationContractRegistryV2 | null 
 }
 
 if (isMainModule(import.meta.url)) {
-  runObservedOwnerStdioServer().catch(() => {
+  runObservedOwnerStdioServer().catch((error: unknown) => {
     console.error("Failed to start the local owner SYNTX MCP server.");
+    // Stable codes only (no messages, paths or config values); the HTTPS gateway relays this line to its journal.
+    console.error(`OWNER_STDIO_STARTUP_FAILED ${remoteOwnerFailureDiagnostic(error)}`);
     process.exitCode = 1;
   });
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -51,6 +51,8 @@ async function waitDead(pid: number): Promise<void> {
 async function fixture(mode: "normal" | "fail") {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "syntx-https-startup-"));
   const oauth = join(directory, "oauth"); mkdirSync(oauth, { mode: 0o700 });
+  // The gateway keeps its run marker and the reconcile flag in the owner profile directory (owner-startup-fuse.ts).
+  mkdirSync(join(directory, "fake-profile"), { mode: 0o700 });
   const port = await availablePort();
   const pidFile = join(directory, "child.pid"), allowInit = join(directory, "allow-init"), listSeen = join(directory, "list-seen"), allowList = join(directory, "allow-list");
   const childScript = join(directory, "child.mjs"), childWrapper = join(directory, "child.sh");
@@ -60,7 +62,7 @@ async function fixture(mode: "normal" | "fail") {
     import {StdioServerTransport} from ${JSON.stringify(sdk("@modelcontextprotocol/sdk/server/stdio.js"))};
     import {ListToolsRequestSchema} from ${JSON.stringify(sdk("@modelcontextprotocol/sdk/types.js"))};
     writeFileSync(process.env.SYNTX_TEST_PID_FILE,String(process.pid),{flag:'wx'});
-    if(process.env.SYNTX_TEST_MODE==='fail')process.exit(9);
+    if(process.env.SYNTX_TEST_MODE==='fail'){process.stderr.write('Error: open '+process.env.SYNTX_TEST_PID_FILE+' token=s3cr3t-Value\\nOWNER_STDIO_STARTUP_FAILED name=Error reason=OWNER_GENERATION_PROFILE_ALREADY_RUNNING\\n',()=>process.exit(9));await new Promise(()=>{});}
     let closed=false;
     const gate=async(path)=>{for(let n=0;n<250;n++){if(closed)throw Error('CLOSED');if(existsSync(path))return;await new Promise(r=>setTimeout(r,20));}throw Error('GATE_TIMEOUT')};
     await gate(process.env.SYNTX_TEST_ALLOW_INIT);
@@ -110,10 +112,12 @@ test("CLI warms canonical child and cached tools before listening; unauthenticat
       headers: { "Content-Type": "application/json" }, body: "{}" });
     assert.equal(unauthorized.status, 401);
     assert.equal(Number(readFileSync(f.pidFile, "utf8")), childPid);
+    assert.deepEqual(readdirSync(join(f.directory, "fake-profile")), [".syntx-gateway-running"], "a serving gateway holds its run marker");
     f.gateway.kill("SIGTERM");
     assert.equal(await waitExit(f.gateway), 0);
     await waitDead(childPid);
     assert.equal(await health(f.port), null);
+    assert.deepEqual(readdirSync(join(f.directory, "fake-profile")), [], "a clean stop removes the run marker and raises no flag");
   } finally { await f.close(); }
 });
 
@@ -126,10 +130,14 @@ test("CLI warm failure exits before binding and closes its child", { timeout: 10
     await waitDead(childPid);
     assert.equal(await health(f.port), null);
     // The operator sees which stage failed (stable codes), never launch paths or other configuration values.
-    const line = f.stderr().trim();
-    assert.match(line, /^REMOTE_OWNER_HTTPS_CONFIGURATION_OR_OPERATION_FAILED name=Error reason=REMOTE_OWNER_BRIDGE_UNAVAILABLE <- name=Error reason=REMOTE_OWNER_CHILD_START_FAILED/u);
-    assert.equal(line.includes(f.directory), false);
-    assert.equal(line.includes("owner.example"), false);
+    const lines = f.stderr().trim().split("\n");
+    // The child's own reason reaches the journal as stable codes only; its free text (paths, values) never does.
+    assert.equal(lines[0], "REMOTE_OWNER_CHILD_START_FAILED child_codes=OWNER_STDIO_STARTUP_FAILED,OWNER_GENERATION_PROFILE_ALREADY_RUNNING");
+    assert.match(lines[1]!, /^REMOTE_OWNER_HTTPS_CONFIGURATION_OR_OPERATION_FAILED name=Error reason=REMOTE_OWNER_BRIDGE_UNAVAILABLE <- name=Error reason=REMOTE_OWNER_CHILD_START_FAILED/u);
+    assert.equal(lines.length, 2);
+    for (const leaked of [f.directory, "owner.example", "s3cr3t", "token", "open "]) assert.equal(f.stderr().includes(leaked), false, leaked);
+    // A child that never started received no paid work: the failed start leaves neither a reconcile flag nor a run marker.
+    assert.deepEqual(readdirSync(join(f.directory, "fake-profile")), []);
   } finally { await f.close(); }
 });
 

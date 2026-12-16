@@ -11,6 +11,30 @@ import { RemoteOwnerStdioBridge, createRemoteOwnerStdioFactory } from "../runtim
 import { loadRemoteOwnerLaunchConfig, remoteOwnerChildConfiguration } from "./https-owner-config.js";
 import { withOmittedAuthArguments } from "./omitted-auth-arguments.js";
 import { isMainModule } from "./is-main.js";
+import { remoteOwnerFailureDiagnostic } from "./failure-diagnostic.js";
+import { acknowledgeOwnerReconciled, claimGatewayRun, inspectOwnerStartupFuse } from "../runtime/owner-startup-fuse.js";
+import { createInterface } from "node:readline/promises";
+
+export const RECONCILED_CONFIRMATION = "reconciled";
+
+/**
+ * Operator-only: an interactive terminal and the typed word are required, so no script, pipe, web or model path can
+ * acknowledge. The service must be stopped (acknowledgeOwnerReconciled refuses otherwise).
+ */
+export async function reconciledCommand(profileDirectory: string, io: { input: NodeJS.ReadableStream & { isTTY?: boolean }; output: NodeJS.WritableStream } =
+  { input: process.stdin, output: process.stdout }): Promise<number> {
+  if (io.input.isTTY !== true) throw new Error("OWNER_RECONCILE_REQUIRES_TERMINAL");
+  const prompt = createInterface({ input: io.input, output: io.output, terminal: false });
+  let answer: string;
+  try { answer = await prompt.question(`Paid work of unknown outcome was reconciled (provider history / read-only tools) and the service is stopped. Type "${RECONCILED_CONFIRMATION}" to confirm: `); }
+  finally { prompt.close(); }
+  if (answer.trim() !== RECONCILED_CONFIRMATION) throw new Error("OWNER_RECONCILE_NOT_CONFIRMED");
+  acknowledgeOwnerReconciled(profileDirectory);
+  io.output.write("Owner reconciliation acknowledged. Start the service to accept paid calls.\n");
+  return 0;
+}
+
+export { remoteOwnerFailureDiagnostic };
 
 export interface RemoteOwnerHttpsServerOptions {
   oauth: RemoteOwnerOAuthProvider;
@@ -134,40 +158,13 @@ export function createRemoteOwnerHttpsServer(options: RemoteOwnerHttpsServerOpti
   } };
 }
 
-const STABLE_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,79}$/u;
-const ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/u;
-const SYSCALL = /^[a-z][a-z0-9_]{0,31}$/u;
-
-/**
- * Operator diagnostic for a failed CLI start: error names, stable codes and syscalls only.
- * Free-form messages are never printed: they may carry paths, origins or other launch values.
- */
-export function remoteOwnerFailureDiagnostic(error: unknown): string {
-  const parts: string[] = [];
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
-    const fields: string[] = [];
-    if (ERROR_NAME.test(current.name)) fields.push(`name=${current.name}`);
-    const code = (current as { code?: unknown }).code;
-    if (typeof code === "string" && STABLE_ERROR_CODE.test(code)) fields.push(`code=${code}`);
-    else if (typeof code === "number" && Number.isSafeInteger(code)) fields.push(`code=${code}`);
-    const syscall = (current as { syscall?: unknown }).syscall;
-    if (typeof syscall === "string" && SYSCALL.test(syscall)) fields.push(`syscall=${syscall}`);
-    if (STABLE_ERROR_CODE.test(current.message)) fields.push(`reason=${current.message}`);
-    parts.push(fields.length > 0 ? fields.join(" ") : "name=unknown");
-    current = current.cause;
-  }
-  if (parts.length === 0) parts.push(`thrown=${typeof error}`);
-  return parts.join(" <- ");
-}
-
 export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promise<number> {
   try {
     if (argv.length === 1 && argv[0] === "--help") {
-      console.log("Usage: syntx-mcp-https serve | init | pending | approve <pending-id>\nSet SYNTX_HTTPS_CONFIG_FILE to a private 0600 JSON launch configuration outside the package."); return 0;
+      console.log("Usage: syntx-mcp-https serve | init | pending | approve <pending-id> | reconciled\nSet SYNTX_HTTPS_CONFIG_FILE to a private 0600 JSON launch configuration outside the package.\n`reconciled`: after an unclean previous run, confirm that unknown paid work was reconciled; paid calls stay refused until then (restart afterwards)."); return 0;
     }
     const [command, id] = argv;
-    if (!["serve", "init", "pending", "approve"].includes(command ?? "") || argv.length !== (command === "approve" ? 2 : 1)) throw new Error("REMOTE_OWNER_ARGUMENTS_INVALID");
+    if (!["serve", "init", "pending", "approve", "reconciled"].includes(command ?? "") || argv.length !== (command === "approve" ? 2 : 1)) throw new Error("REMOTE_OWNER_ARGUMENTS_INVALID");
     const path = process.env.SYNTX_HTTPS_CONFIG_FILE;
     if (!path) throw new Error("REMOTE_OWNER_CONFIG_FILE_REQUIRED");
     const config = loadRemoteOwnerLaunchConfig(path);
@@ -176,14 +173,25 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
       console.log(JSON.stringify(listRemoteOwnerPending(config.stateDirectory).map(({ nonce_hash: _nonce, ...view }) => view), null, 2)); return 0;
     }
     if (command === "approve") { approveRemoteOwnerPending(config.stateDirectory, id!); console.log(`Approved private owner request ${id}.`); return 0; }
+    const profileDirectory = config.child.environment.SYNTX_OWNER_AUTH_PROFILE_DIRECTORY;
+    if (!profileDirectory) throw new Error("REMOTE_OWNER_PRIVATE_MEDIA_PROFILE_REQUIRED");
+    if (command === "reconciled") return await reconciledCommand(profileDirectory);
+    // Decided before the child starts: it would reclaim a dead owner's marker (owner-startup-fuse.ts). Both may throw
+    // (gateway already running, reconcile flag unwritable): the start stops instead of running unprotected.
+    const endGatewayRun = claimGatewayRun(profileDirectory);
+    let fuse: ReturnType<typeof inspectOwnerStartupFuse>;
+    try { fuse = inspectOwnerStartupFuse(profileDirectory); } catch (error) { endGatewayRun(true); throw error; }
     const oauth = new RemoteOwnerOAuthProvider({ stateDirectory: config.stateDirectory, issuer: `${config.publicOrigin}${config.basePath}/`, resource: `${config.publicOrigin}${config.basePath}/mcp`,
       ownerSubject: config.ownerSubject, redirectUris: config.redirectUris, allowLoopbackRedirects: config.allowLoopbackRedirects });
     let runtime: RemoteOwnerHttpsServer;
     let bridge: RemoteOwnerStdioBridge;
     try {
       bridge = new RemoteOwnerStdioBridge(createRemoteOwnerStdioFactory(remoteOwnerChildConfiguration(config)));
+      if (fuse.open) { bridge.openPaidCircuitAtStart(); console.error(`REMOTE_OWNER_PAID_CIRCUIT_OPEN_AT_START reasons=${fuse.reasons.join(",")}`); }
       runtime = createRemoteOwnerHttpsServer({ oauth, bridge, allowedOrigins: config.allowedOrigins, maxBodyBytes: config.maxBodyBytes });
-    } catch (error) { oauth.close(); throw error; }
+    } catch (error) { oauth.close(); endGatewayRun(true); throw error; }
+    // Only a completed close ends the run marker cleanly; an open paid circuit writes the reconcile flag first.
+    const endRun = () => endGatewayRun(bridge.unsettledPaidWorkThisRun());
     let stopping = false;
     let stopClose: Promise<void> | undefined;
     const clearStopHandlers = () => { process.off("SIGINT", stop); process.off("SIGTERM", stop); };
@@ -191,10 +199,10 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
       if (stopping) return;
       stopping = true;
       stopClose = runtime.close();
-      void stopClose.then(clearStopHandlers, () => { process.exitCode = 1; console.error("REMOTE_OWNER_SHUTDOWN_INCOMPLETE"); clearStopHandlers(); });
+      void stopClose.then(() => { endRun(); clearStopHandlers(); }, () => { process.exitCode = 1; console.error("REMOTE_OWNER_SHUTDOWN_INCOMPLETE"); clearStopHandlers(); });
     };
     const stopped = async (): Promise<number> => {
-      try { await (stopClose ?? runtime.close()); return 0; }
+      try { await (stopClose ?? runtime.close()); endRun(); return 0; }
       catch { return 1; }
       finally { clearStopHandlers(); }
     };
@@ -211,6 +219,7 @@ export async function remoteOwnerHttpsMain(argv = process.argv.slice(2)): Promis
       if (stopping) return await stopped();
       clearStopHandlers();
       await runtime.close();
+      endRun();
       throw error;
     }
     console.error("Private owner HTTPS upstream listening on loopback."); return 0;

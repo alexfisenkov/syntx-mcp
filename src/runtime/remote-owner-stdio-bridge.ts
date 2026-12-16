@@ -9,6 +9,7 @@ import { describeRemoteMediaFileTool, resolveRemoteMediaFileArguments } from "./
 import { normalizeRemoteOwnerToolSchemas } from "./remote-owner-schema-compatibility.js";
 import { REMOTE_OWNER_SCOPE } from "../auth/remote-owner-oauth.js";
 import { OWNER_STDIO_MAX_BUFFER_BYTES } from "../transports/owner-stdio-buffer.js";
+import { relayChildStderrCodes } from "./child-stderr-codes.js";
 
 export const REMOTE_OWNER_TOOL_TIMEOUT_MS = 15 * 60_000;
 export interface RemoteOwnerChildPort {
@@ -32,11 +33,20 @@ export function createRemoteOwnerStdioFactory(config: RemoteOwnerChildConfigurat
     env: { ...config.env, SYNTX_SELF_UPDATE: "0", SYNTX_OWNER_LOCAL_IMAGE_FILES: "0", SYNTX_LOCAL_IMAGE_ROOTS: "[]", SYNTX_STDIO_MAX_BUFFER_BYTES: String(OWNER_STDIO_MAX_BUFFER_BYTES) } };
   return async (onLost) => {
     const client = new Client({ name: "syntx-private-owner-https", version: "1.0.0" });
-    const transport = new StdioClientTransport({ ...selected, maxBufferSize: 64 * 1024 * 1024, stderr: "ignore" });
-    client.onclose = onLost;
+    const transport = new StdioClientTransport({ ...selected, maxBufferSize: 64 * 1024 * 1024, stderr: "pipe" });
+    // Only stable codes of the child's stderr reach the journal (child-stderr-codes.ts), never its text.
+    const childCodes = relayChildStderrCodes(transport.stderr);
+    let started = false;
+    client.onclose = () => { if (started) childCodes.report("REMOTE_OWNER_CHILD_EXITED", true); onLost(); };
     try { await client.connect(transport as unknown as Transport, { timeout: 30_000 }); }
     // cause is kept for the operator diagnostic only; https-owner prints its name and code, never its message.
-    catch (error) { await transport.close(); throw new Error("REMOTE_OWNER_CHILD_START_FAILED", { cause: error }); }
+    catch (error) {
+      await transport.close();
+      await childCodes.settled(1000);
+      childCodes.report("REMOTE_OWNER_CHILD_START_FAILED");
+      throw new Error("REMOTE_OWNER_CHILD_START_FAILED", { cause: error });
+    }
+    started = true;
     return {
       listTools: (cursor) => client.listTools(cursor === undefined ? {} : { cursor }, { timeout: 30_000 }),
       listResources: (cursor) => client.listResources(cursor === undefined ? {} : { cursor }, { timeout: 30_000 }),

@@ -13,6 +13,7 @@ import {
   type PrivateOwnerAuthProfile
 } from "../auth/private-owner-auth-profile.js";
 import { isMainModule } from "./is-main.js";
+import { remoteOwnerFailureDiagnostic } from "./failure-diagnostic.js";
 import { handoffPreparedUpdate, isSelfUpdateEnabled } from "../application/mcp-self-update-service.js";
 import { runStdioServer } from "./stdio.js";
 import { withOmittedAuthArguments } from "./omitted-auth-arguments.js";
@@ -1519,8 +1520,10 @@ function loadDurableGenerationRegistryV2(): GenerationContractRegistryV2 | null 
 }
 
 if (isMainModule(import.meta.url)) {
-  runObservedOwnerStdioServer().catch(() => {
+  runObservedOwnerStdioServer().catch((error: unknown) => {
     console.error("Failed to start the local owner SYNTX MCP server.");
+    // Stable codes only (no messages, paths or config values); the HTTPS gateway relays this line to its journal.
+    console.error(`OWNER_STDIO_STARTUP_FAILED ${remoteOwnerFailureDiagnostic(error)}`);
     process.exitCode = 1;
   });
 }

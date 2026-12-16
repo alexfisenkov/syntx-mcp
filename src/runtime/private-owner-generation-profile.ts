@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import type { DurableOwnerGenerationRuntime, DurableOwnerGenerationRuntimeOptions, DurableOwnerRuntimeLease } from "./durable-owner-generation-runtime.js";
+import { acquireKernelLease, removeDeadOwnerMarker } from "./owner-profile-kernel-lease.js";
 
 interface OwnedLeaseBinding {
   readonly profileDirectory: string;
@@ -22,6 +23,7 @@ interface BorrowedLeaseBinding extends OwnedLeaseBinding {
 const ownedLeases = new WeakMap<object, OwnedLeaseBinding>();
 const borrowedLeases = new WeakMap<object, BorrowedLeaseBinding>();
 const PROFILE_LOCK_FILENAME = ".syntx-owner-generation.lock";
+const PROFILE_LEASE_FILENAME = ".syntx-owner-generation.lease";
 
 export interface BorrowedOwnerProfileLease {
   readonly profileDirectory: string;
@@ -49,19 +51,30 @@ export function assertOwnerProfileDirectory(path: string): void {
   }
 }
 
-/** The sole existing lease implementation shared by auth and generation profile stores. */
+/**
+ * The sole lease implementation shared by auth and generation profile stores.
+ *
+ * Exclusivity is a kernel lock: an open SQLite connection in EXCLUSIVE locking mode holds an fcntl lock on
+ * PROFILE_LEASE_FILENAME, which the kernel drops when the process dies (kill -9, OOM, host restart). A killed owner
+ * therefore no longer blocks the next start; until 16.12.2026 the lease was an O_EXCL file that outlived its process.
+ * The PROFILE_LOCK_FILENAME marker is still written while the lease is held, so releases from before the kernel
+ * lease (which only know the marker) keep refusing to run beside this one; its token also detects lease loss.
+ * A leftover marker is removed only when the kernel lease is ours and the marker's pid is not alive.
+ */
 export function acquireOwnerProfileLease(profileDirectory: string): DurableOwnerRuntimeLease {
   const resolved = resolve(profileDirectory);
   assertOwnerProfileDirectory(resolved);
+  const kernelLease = acquireKernelLease(join(resolved, PROFILE_LEASE_FILENAME));
   const lockPath = join(resolved, PROFILE_LOCK_FILENAME);
   const token = `pid=${process.pid}\ninstance=${randomUUID()}\n`;
   let descriptor: number;
   try {
+    removeDeadOwnerMarker(lockPath);
     descriptor = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-      throw new Error("OWNER_GENERATION_PROFILE_ALREADY_RUNNING");
-    }
+    kernelLease.release();
+    if (error instanceof Error && (error.message === "OWNER_GENERATION_PROFILE_ALREADY_RUNNING" ||
+        ("code" in error && error.code === "EEXIST"))) throw new Error("OWNER_GENERATION_PROFILE_ALREADY_RUNNING");
     throw new Error("OWNER_GENERATION_PROFILE_LOCK_FAILED");
   }
   try {
@@ -72,7 +85,7 @@ export function acquireOwnerProfileLease(profileDirectory: string): DurableOwner
 
   let released = false;
   const assertHeld = () => {
-    if (released) throw new Error("OWNER_GENERATION_PROFILE_LEASE_LOST");
+    if (released || !kernelLease.held()) throw new Error("OWNER_GENERATION_PROFILE_LEASE_LOST");
     try {
       const stat = lstatSync(lockPath);
       if (stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 0o077) !== 0 || readFileSync(lockPath, "utf8") !== token) {
@@ -88,6 +101,7 @@ export function acquireOwnerProfileLease(profileDirectory: string): DurableOwner
       unlinkSync(lockPath);
       syncDirectory(resolved);
       released = true;
+      kernelLease.release();
     }
   };
   ownedLeases.set(lease, Object.freeze({ profileDirectory: resolved }));

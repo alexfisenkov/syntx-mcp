@@ -13,7 +13,9 @@ export const OWNER_LOCAL_RELEASE_MODE = "OWNER_LOCAL_RELEASE_20261015";
 export const OWNER_LOCAL_RELEASE_STATEMENT = `CI не запускался, режим ${OWNER_LOCAL_RELEASE_MODE}`;
 const TSC = ["--max-old-space-size=4096", "node_modules/typescript/bin/tsc", "-p", "tsconfig.json"];
 const TESTS = ["deploy/private-owner.test.mjs", "deploy/private-owner-health-readiness.test.mjs",
-  "tests/public-source-package-manifest.test.mjs", "dist/tests/remote-owner-https-startup.test.js"];
+  "tests/public-source-package-manifest.test.mjs", "dist/tests/remote-owner-https-startup.test.js",
+  // Kernel profile lease: fcntl semantics are proven on the target OS, not only on the developer machine.
+  "dist/tests/owner-profile-kernel-lease.test.js"];
 const UNPRIVILEGED = { uid: 65534, gid: 65534 };
 const CHECK_TIMEOUT_S = 1200;
 const SUMMARY_FIELDS = ["tests", "pass", "fail", "cancelled", "skipped", "todo"];

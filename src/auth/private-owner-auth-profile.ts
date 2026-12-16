@@ -39,6 +39,7 @@ export interface PrivateOwnerAuthProfile {
 const DATABASE_FILENAME = "auth-links.sqlite";
 const DATABASE_SIDECAR_SUFFIXES = ["-wal", "-shm"] as const;
 const PROFILE_LOCK_FILENAME = ".syntx-owner-generation.lock";
+const PROFILE_LEASE_FILENAME = ".syntx-owner-generation.lease";
 const DATABASE_PATH_ENV = OWNER_AUTH_PROFILE_DIRECTORY_ENV;
 const KEY_PATH_ENV = OWNER_AUTH_KEY_FILE_ENV;
 const REPOSITORY = findVerifiedRepositoryRoot(fileURLToPath(import.meta.url));
@@ -75,7 +76,8 @@ export function openPrivateOwnerAuthProfile(
   assertKeyFileMetadata(keyFilePath);
 
   const databasePath = join(profileDirectory, DATABASE_FILENAME);
-  if (keyFilePath === databasePath || keyFilePath === join(profileDirectory, PROFILE_LOCK_FILENAME)) {
+  if (keyFilePath === databasePath || keyFilePath === join(profileDirectory, PROFILE_LOCK_FILENAME) ||
+      keyFilePath === join(profileDirectory, PROFILE_LEASE_FILENAME)) {
     throw new Error("OWNER_AUTH_PROFILE_KEY_PATH_INVALID");
   }
   assertExistingDatabaseSafe(databasePath);
